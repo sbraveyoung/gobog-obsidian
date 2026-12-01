@@ -34,3 +34,18 @@ test('preview from a folder control opens the homepage rather than a fake articl
  const {p}=fixture(t);p.previewOrigin='http://127.0.0.1:45678';p.app.workspace.getActiveFile=()=>({path:'blog/post/series/_folder.md'});
  assert.equal(new (require('../.test-build/desktop-runtime.cjs').DesktopRuntime)(p).previewURL(''),'http://127.0.0.1:45678/');
 });
+test('stagePreviewSource skips .git/.DS_Store, copies markdown, and hard-links assets',t=>{
+ const {stagePreviewSource}=require('../.test-build/desktop-runtime.cjs');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'gobog-stage-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const src=path.join(root,'src'),dst=path.join(root,'dst');
+ fs.mkdirSync(path.join(src,'.git'),{recursive:true});fs.mkdirSync(path.join(src,'post'),{recursive:true});fs.mkdirSync(path.join(src,'resource/image'),{recursive:true});
+ fs.writeFileSync(path.join(src,'.git/config'),'secret');fs.writeFileSync(path.join(src,'.DS_Store'),'junk');
+ fs.writeFileSync(path.join(src,'post/a.md'),'original markdown');fs.writeFileSync(path.join(src,'resource/image/pic.png'),Buffer.from([1,2,3,4]));
+ stagePreviewSource(src,dst);
+ assert.equal(fs.existsSync(path.join(dst,'.git')),false);assert.equal(fs.existsSync(path.join(dst,'.DS_Store')),false);
+ fs.writeFileSync(path.join(dst,'post/a.md'),'mutated by preview');
+ assert.equal(fs.readFileSync(path.join(src,'post/a.md'),'utf8'),'original markdown');
+ const srcImg=fs.statSync(path.join(src,'resource/image/pic.png')),dstImg=fs.statSync(path.join(dst,'resource/image/pic.png'));
+ assert.equal(dstImg.ino,srcImg.ino);
+ assert.deepEqual(fs.readFileSync(path.join(dst,'resource/image/pic.png')),Buffer.from([1,2,3,4]));
+});

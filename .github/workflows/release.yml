@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*'
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Verify tag matches manifest and package version
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          MANIFEST_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('manifest.json','utf8')).version")"
+          PKG_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          if [ "$TAG_VERSION" != "$MANIFEST_VERSION" ] || [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "Version mismatch: tag=$TAG_VERSION manifest=$MANIFEST_VERSION package=$PKG_VERSION" >&2
+            exit 1
+          fi
+      - name: Package runtime files
+        run: |
+          rm -rf /tmp/gobog-runtime
+          node scripts/package-runtime.mjs /tmp/gobog-runtime
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PRE_FLAG=""
+          case "$GITHUB_REF_NAME" in
+            *-*) PRE_FLAG="--prerelease" ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" \
+            /tmp/gobog-runtime/main.js \
+            /tmp/gobog-runtime/manifest.json \
+            /tmp/gobog-runtime/styles.css \
+            --title "Gobog Sync $GITHUB_REF_NAME" \
+            --generate-notes \
+            $PRE_FLAG

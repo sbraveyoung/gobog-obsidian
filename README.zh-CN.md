@@ -2,7 +2,7 @@
 
 [English](./README.md) | **简体中文**
 
-在 Obsidian 写 Markdown，审阅改动文件后提交 GitHub，由现有 Notify → Gobog → GitHub Pages 管线生成博客。0.6.0 支持桌面和手机；手机直接调用 GitHub API，Mac 不必开机。
+在 Obsidian 写 Markdown，审阅改动文件后提交 GitHub，由现有 Notify → Gobog → GitHub Pages 管线生成博客。0.6.1 支持桌面和手机；手机直接调用 GitHub API，Mac 不必开机。
 
 ## 安装
 
@@ -11,7 +11,7 @@
 在库外构建：
 
 ```sh
-git clone --branch 0.6.0 https://github.com/sbraveyoung/gobog-obsidian.git /tmp/gobog-development
+git clone --branch 0.6.1 https://github.com/sbraveyoung/gobog-obsidian.git /tmp/gobog-development
 cd /tmp/gobog-development
 npm ci
 npm run build
@@ -22,9 +22,9 @@ node scripts/package-runtime.mjs /tmp/gobog-runtime
 
 ### 手机通过 BRAT 安装或升级
 
-在手机的社区插件市场安装并启用最新 BRAT（1.1.0+）。打开 BRAT 设置，选择 **Add beta plugin**，输入 `sbraveyoung/gobog-obsidian`，选择发布版本 **0.6.0** 并添加，然后在已安装插件中启用 Gobog Sync。BRAT 从 GitHub Release 下载运行文件，不依赖 iCloud 更新隐藏的 `.obsidian` 目录；保留已有 `data.json`，不要先卸载 Gobog。
+在手机的社区插件市场安装并启用最新 BRAT（1.1.0+）。打开 BRAT 设置，选择 **Add beta plugin**，输入 `sbraveyoung/gobog-obsidian`，选择发布版本 **0.6.1** 并添加，然后在已安装插件中启用 Gobog Sync。BRAT 从 GitHub Release 下载运行文件，不依赖 iCloud 更新隐藏的 `.obsidian` 目录；保留已有 `data.json`，不要先卸载 Gobog。
 
-0.6.0 当前作为预发布版本交付：桌面与无 Node 手机运行时测试已通过，真实 iOS 发布仍待验收。首次手机 Push 应先审阅并取消，确认库目录、仓库和分支正确后再正式提交。插件下载安装与文章的 iCloud 同步是两件事；若手机尚未收到最新笔记，仍需要检查源库同步。
+0.6.1 当前仍待真实 iOS 设备发布验收：桌面与无 Node 手机运行时测试已通过，首次手机 Push 应先审阅并取消，确认库目录、仓库和分支正确后再正式提交。插件下载安装与文章的 iCloud 同步是两件事；若手机尚未收到最新笔记，仍需要检查源库同步。
 
 BRAT 官方说明：https://github.com/TfTHacker/obsidian42-brat/blob/main/BRAT-DEVELOPER-GUIDE.md
 
@@ -134,3 +134,10 @@ MIT
 Open a note in the folder and use **Hide active note’s folder (including subfolders)** or **Show active note’s folder (parent hiding still applies)**. Commands edit `_folder.md` with a `hidden` Boolean; parent hiding vetoes child publication, and article draft/publish/private flags still apply. These control notes never receive article front matter. Requires a gobog version supporting folder policies on both the local binary and the deployed renderer pin.
 
 New articles receive explicit draft/publication switches and YAML-list tags. Existing publication intent and custom metadata stay intact when filling missing properties. See the renderer’s [publishing guide](https://github.com/sbraveyoung/gobog/blob/master/docs/publishing-pipeline.zh-CN.md).
+
+## 0.6.1 稳定性与自动化改进
+
+- 新增 GitHub Actions CI（每次测试前构建 `main.js` 并运行全套测试）与标签自动发布工作流（自动上传 `main.js`、`manifest.json`、`styles.css`）。
+- 拆分移动端 `localStorage` 核心状态与可淘汰哈希缓存，缓存清理改为防抖写入并在 `QuotaExceededError` 时自动淘汰缓存；手机 `Pull` 支持同步远端删除（无修改移入 `.trash`，本地有修改则报冲突保留）。
+- 桌面端 Git 拉取固定 `LC_ALL=C`/`LANG=C` 并移除 `--depth=50` 浅克隆限制。
+- 统一 `slugify` 纯中文回退为与 `gobog` 一致的 IEEE CRC32，预检拦截站点保留路由段与非法标签字符，微信公众号草稿复用配置的 `siteUrl`，本地预览改为硬链接静态资源，并对齐部署状态 API 版本与时钟偏差容忍。

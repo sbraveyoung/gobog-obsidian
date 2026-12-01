@@ -1,7 +1,7 @@
 {
 	"id": "gobog-obsidian",
 	"name": "Gobog Sync",
-	"version": "0.6.0",
+	"version": "0.6.1",
 	"minAppVersion": "1.5.7",
 	"description": "Review and publish Markdown blogs from desktop or mobile, manage article properties, and audit image references.",
 	"author": "sbraveyoung",

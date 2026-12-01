@@ -1,7 +1,7 @@
 import { App, TFile } from 'obsidian';
 import { generateId } from './frontmatter';
 import { GitHubSource, GitHubFailure, UnknownPublication, MAX_MOBILE_BLOB } from './github-source';
-import { loadDeviceState, saveDeviceState } from './device-state';
+import { loadDeviceState, saveDeviceState, loadDeviceCache, saveDeviceCache, DeviceCache } from './device-state';
 import { classifyChange } from './sync-plan';
 import { planAttachments } from './attachment-plan';
 import { gitBlobSha } from './content-hash';
@@ -30,13 +30,48 @@ export function createMobileBackend(app: App, config: SyncConfig, blogFolder: st
         throw new Error('Blog 必须是库内有效子目录');
     const api = new GitHubSource(config), repoKey = deviceRepoKey(app, config, blog);
     let disposed = false;
+    let memCache: DeviceCache | null = null;
+    let cacheDirty = false;
+    let cacheTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearCacheTimer = () => {
+        if (cacheTimer !== null) {
+            clearTimeout(cacheTimer);
+            cacheTimer = null;
+        }
+    };
+    const getCache = (): DeviceCache => {
+        if (memCache === null)
+            memCache = loadDeviceCache(repoKey);
+        return memCache;
+    };
+    const flushCache = () => {
+        clearCacheTimer();
+        if (cacheDirty && memCache !== null) {
+            saveDeviceCache(repoKey, memCache);
+            cacheDirty = false;
+        }
+    };
+    const scheduleCacheFlush = () => {
+        cacheDirty = true;
+        if (cacheTimer !== null)
+            return;
+        cacheTimer = setTimeout(() => {
+            cacheTimer = null;
+            flushCache();
+        }, 1000);
+        (cacheTimer as unknown as { unref?: () => void })?.unref?.();
+    };
     const changed = new Map<string, number>(), refs: ReturnType<typeof app.vault.on>[] = [];
     const invalidate = (file: {
         path: string;
-    }) => { changed.set(file.path, (changed.get(file.path) || 0) + 1); const state = loadDeviceState(repoKey); if (state.cache) {
-        delete state.cache[file.path];
-        saveDeviceState(repoKey, state);
-    } };
+    }) => {
+        changed.set(file.path, (changed.get(file.path) || 0) + 1);
+        const cacheMap = getCache();
+        if (file.path in cacheMap) {
+            delete cacheMap[file.path];
+            scheduleCacheFlush();
+        }
+    };
     refs.push(app.vault.on('modify', invalidate), app.vault.on('create', invalidate), app.vault.on('delete', invalidate));
     refs.push(app.vault.on('rename', (file, old) => { invalidate(file); invalidate({ path: old }); }));
     const files = () => app.vault.getFiles().filter(f => within(f.path, blog) && sourceContentPath(f.path.slice(blog.length + 1)));
@@ -80,7 +115,7 @@ export function createMobileBackend(app: App, config: SyncConfig, blogFolder: st
         const current = files().map(f => f.path).sort(), expected = Object.keys(snapshot.originals).filter(p => within(p, blog)).sort();
         if (JSON.stringify(current) !== JSON.stringify(expected))
             throw new Error('blog 文件列表已改变，请刷新 diff');
-        const verifiedCache = loadDeviceState(repoKey).cache;
+        const verifiedCache = getCache();
         for (const [path, sha] of Object.entries(snapshot.originals)) {
             const file = app.vault.getAbstractFileByPath(path);
             if (file instanceof TFile) {
@@ -93,17 +128,23 @@ export function createMobileBackend(app: App, config: SyncConfig, blogFolder: st
         }
     }
     async function prepare(): Promise<PreparedPush> {
-        const state = await recover(), remote = await api.readTree(), all = files(), local: Record<string, SourceFile> = {}, originals: Record<string, string> = {}, stats: Record<string, {
+        clearCacheTimer();
+        const state = await recover(), remote = await api.readTree(), all = files(), cacheMap = getCache(), local: Record<string, SourceFile> = {}, originals: Record<string, string> = {}, stats: Record<string, {
             mtime: number;
             size: number;
         }> = {}, notes: Array<{
             path: string;
             text: string;
         }> = [];
+        const activePaths = new Set(all.map(f => f.path));
+        for (const cachedPath of Object.keys(cacheMap)) {
+            if (!activePaths.has(cachedPath))
+                delete cacheMap[cachedPath];
+        }
         let cursor = 0;
         await Promise.all(Array.from({ length: Math.min(4, all.length) }, async () => {
             while (cursor < all.length) {
-                const file = all[cursor++], rel = file.path.slice(blog.length + 1), stat = { mtime: file.stat.mtime, size: file.stat.size }, cache = state.cache?.[file.path], version = changed.get(file.path) || 0;
+                const file = all[cursor++], rel = file.path.slice(blog.length + 1), stat = { mtime: file.stat.mtime, size: file.stat.size }, cache = cacheMap[file.path], version = changed.get(file.path) || 0;
                 stats[file.path] = stat;
                 if (!/\.(md|txt|json|ya?ml|toml|css|html?|js)$/i.test(file.path) && !changed.has(file.path) && cache?.mtime === stat.mtime && cache.size === stat.size && cache.sha === remote.files[rel]) {
                     originals[file.path] = cache.sha;
@@ -114,9 +155,7 @@ export function createMobileBackend(app: App, config: SyncConfig, blogFolder: st
                 if (file.stat.mtime !== stat.mtime || file.stat.size !== stat.size || (changed.get(file.path) || 0) !== version)
                     throw new Error(file.path + ': 准备期间文件已改变');
                 originals[file.path] = sha;
-                if (!state.cache)
-                    state.cache = {};
-                state.cache[file.path] = { ...stat, sha };
+                cacheMap[file.path] = { ...stat, sha };
                 local[rel] = { path: rel, sha, bytes: sha === remote.files[rel] ? new Uint8Array(0) : data };
                 if (file.extension === 'md') {
                     if (data.length > 2 * 1024 * 1024)
@@ -197,6 +236,8 @@ export function createMobileBackend(app: App, config: SyncConfig, blogFolder: st
         const result = { remote, changes, review: { head: remote.head, tree: remote.tree, files: reviewFiles }, patches, imported: attachments.imported, replacements: attachments.replacements, originals, stats, warnings };
         await validate(result);
         saveDeviceState(repoKey, state);
+        saveDeviceCache(repoKey, cacheMap);
+        cacheDirty = false;
         return result;
     }
     async function ensureFolder(path: string) { const parts = path.split('/').slice(0, -1); let folder = ''; for (const p of parts) {
@@ -304,10 +345,15 @@ export function createMobileBackend(app: App, config: SyncConfig, blogFolder: st
             return sha;
         },
         async pull() {
+            clearCacheTimer();
             const state = await recover(), remote = await api.readTree(), plans: Array<{
                 path: string;
                 bytes: Uint8Array;
                 expected?: string;
+            }> = [], deletePlans: Array<{
+                path: string;
+                rel: string;
+                expected: string;
             }> = [], baseline = { ...(state.baseline?.files || {}) };
             for (const [path, remoteSha] of Object.entries(remote.files).filter(([p]) => sourceContentPath(p))) {
                 const full = blog + '/' + path, f = app.vault.getAbstractFileByPath(full), localSha = f instanceof TFile ? await gitBlobSha(await bytes(f)) : undefined, base = state.baseline?.files[path];
@@ -320,6 +366,20 @@ export function createMobileBackend(app: App, config: SyncConfig, blogFolder: st
                 else if (base === undefined || remoteSha !== base)
                     throw new Error(path + ': 冲突或无基线，保留本地与远端，请审阅后处理');
             }
+            for (const [path, baseSha] of Object.entries(state.baseline?.files || {})) {
+                if (!sourceContentPath(path) || path in remote.files)
+                    continue;
+                const full = blog + '/' + path, f = app.vault.getAbstractFileByPath(full);
+                if (!(f instanceof TFile)) {
+                    delete baseline[path];
+                    continue;
+                }
+                const localSha = await gitBlobSha(await bytes(f));
+                if (localSha === baseSha)
+                    deletePlans.push({ path: full, rel: path, expected: baseSha });
+                else
+                    throw new Error(path + ': 远端已删除但本地已修改，存在冲突；保留本地内容，请审阅后处理');
+            }
             if (await api.readHead() !== remote.head)
                 throw new Error('Pull 期间远端改变，请重试');
             for (const plan of plans) {
@@ -327,15 +387,37 @@ export function createMobileBackend(app: App, config: SyncConfig, blogFolder: st
                 if (plan.expected === undefined ? f !== null : f instanceof TFile ? await gitBlobSha(await bytes(f)) !== plan.expected : true)
                     throw new Error(plan.path + ': Pull 期间本地改变');
             }
+            for (const plan of deletePlans) {
+                const f = app.vault.getAbstractFileByPath(plan.path);
+                if (!(f instanceof TFile) || await gitBlobSha(await bytes(f)) !== plan.expected)
+                    throw new Error(plan.path + ': Pull 期间本地改变');
+            }
             for (const plan of plans) {
                 await writeFile(plan.path, plan.bytes, plan.expected);
                 baseline[plan.path.slice(blog.length + 1)] = await gitBlobSha(plan.bytes);
             }
+            const cacheMap = getCache();
+            let cacheTouched = false;
+            for (const plan of deletePlans) {
+                const f = app.vault.getAbstractFileByPath(plan.path);
+                if (f instanceof TFile)
+                    await app.vault.trash(f, false);
+                delete baseline[plan.rel];
+                state.deletes = state.deletes.filter(d => d.path !== plan.rel);
+                if (plan.path in cacheMap) {
+                    delete cacheMap[plan.path];
+                    cacheTouched = true;
+                }
+            }
             state.baseline = { repoKey, head: remote.head, files: baseline };
             saveDeviceState(repoKey, state);
+            if (cacheTouched) {
+                saveDeviceCache(repoKey, cacheMap);
+                cacheDirty = false;
+            }
         },
         async status() { const p = await prepare(); return `${p.changes.length} 个待提交文件${p.warnings.length ? '；' + p.warnings.join('\n') : ''}`; },
         dispose() { disposed = true; for (const ref of refs)
-            app.vault.offref(ref); }
+            app.vault.offref(ref); flushCache(); }
     };
 }

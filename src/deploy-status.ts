@@ -41,7 +41,7 @@ export async function getLatestDeploy(opts: DeployStatusOptions): Promise<Deploy
     `${encodeURIComponent(opts.workflow)}/runs?per_page=10`;
   const headers: Record<string, string> = {
     "Accept": "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
+    "X-GitHub-Api-Version": "2026-03-10",
   };
   if (opts.token) headers["Authorization"] = `Bearer ${opts.token}`;
 
@@ -55,7 +55,14 @@ export async function getLatestDeploy(opts: DeployStatusOptions): Promise<Deploy
     throw new Error(`GitHub API ${res.status}: ${body}`);
   }
   const data = JSON.parse(res.text);
-  const run = data.workflow_runs?.find((r: {created_at: string}) => !opts.createdAfter || r.created_at >= opts.createdAfter);
+  const afterMs = opts.createdAfter ? Date.parse(opts.createdAfter) : NaN;
+  const cutoffMs = Number.isFinite(afterMs) ? afterMs - 5000 : NaN;
+  const run = data.workflow_runs?.find((r: {created_at: string}) => {
+    if (!opts.createdAfter) return true;
+    const runMs = Date.parse(r.created_at);
+    if (Number.isFinite(cutoffMs) && Number.isFinite(runMs)) return runMs >= cutoffMs;
+    return r.created_at >= opts.createdAfter!;
+  });
   if (!run) return null;
   return {
     id: run.id,

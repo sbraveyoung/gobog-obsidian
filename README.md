@@ -19,7 +19,7 @@ Desktop uses system Git. Mobile uses GitHub's Git Database API, uploading only c
 Build **outside your vault**, then package three runtime files:
 
 ```sh
-git clone --branch 0.6.0 https://github.com/sbraveyoung/gobog-obsidian.git /tmp/gobog-development
+git clone --branch 0.6.1 https://github.com/sbraveyoung/gobog-obsidian.git /tmp/gobog-development
 cd /tmp/gobog-development
 npm ci
 npm run build
@@ -30,9 +30,9 @@ Copy `main.js`, `manifest.json`, and `styles.css` to your vault's `.obsidian/plu
 
 ## Install or upgrade on mobile with BRAT
 
-Install and enable the latest BRAT (1.1.0+) from Community plugins. In BRAT settings, choose **Add beta plugin**, enter `sbraveyoung/gobog-obsidian`, select release **0.6.0**, and add it. Enable Gobog Sync afterward. Release assets are downloaded directly into the current vault; retain existing `data.json` and do not uninstall Gobog first.
+Install and enable the latest BRAT (1.1.0+) from Community plugins. In BRAT settings, choose **Add beta plugin**, enter `sbraveyoung/gobog-obsidian`, select release **0.6.1**, and add it. Enable Gobog Sync afterward. Release assets are downloaded directly into the current vault; retain existing `data.json` and do not uninstall Gobog first.
 
-0.6.0 is a prerelease pending real iOS publication acceptance. Desktop checks and mobile runtime/protocol tests pass; first review a mobile Push and cancel it before publishing. Installing plugin files does not repair delayed iCloud note synchronization.
+0.6.1 is pending real iOS publication acceptance. Desktop checks and mobile runtime/protocol tests pass; first review a mobile Push and cancel it before publishing. Installing plugin files does not repair delayed iCloud note synchronization.
 
 [BRAT developer guide](https://github.com/TfTHacker/obsidian42-brat/blob/main/BRAT-DEVELOPER-GUIDE.md)
 
@@ -143,3 +143,10 @@ New articles receive explicit draft/publication switches and YAML-list tags. Exi
 ## 0.5 push review
 
 Replaces the stacked raw patch with a theme-aware two-pane review. Source synchronization and publication rules are unchanged. `styles.css` is a required installation file alongside the generated `main.js` and `manifest.json`.
+
+## 0.6.1 hardening & automation
+
+- Added GitHub Actions CI (`npm test` building `main.js` and all tests) and tag-triggered Release automation (`main.js`, `manifest.json`, `styles.css`).
+- Separated mobile `localStorage` device baseline from disposable binary hash cache with debounced invalidation and `QuotaExceededError` eviction; mobile `pull` now trashes cleanly synced files deleted remotely while preserving modified files as conflicts.
+- Forced `LC_ALL=C`/`LANG=C` and removed shallow fetch limit in desktop Git reconciliation.
+- Aligned `slugify` CJK fallback with `gobog` IEEE CRC32, blocked `gobog`-reserved route segments and unsafe tag characters in preflight, used configured `siteUrl` for WeChat canonical links, staged non-Markdown preview assets via hard links, and aligned GitHub API version + clock-skew handling for deploy polling.

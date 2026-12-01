@@ -177,7 +177,7 @@ export async function gitStatusSummary(dir: string): Promise<StatusSummary> {
 // Authentication stays in the child environment. Token URLs can leak into
 // .git/FETCH_HEAD, process arguments and error messages even without remote config.
 function gitEnv(token = ""): NodeJS.ProcessEnv {
- const env: NodeJS.ProcessEnv = {...process.env, GIT_TERMINAL_PROMPT: "0"};
+ const env: NodeJS.ProcessEnv = {...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", LANG: "C"};
  if (token) {
   const count=Number(env.GIT_CONFIG_COUNT || "0");
   env.GIT_CONFIG_COUNT=String(count+1);
@@ -280,7 +280,7 @@ export async function restoreIndex(dir:string,snapshot:IndexSnapshot,expectedTre
 /** Coordinate content already mirrored through iCloud without discarding other local edits. */
 export async function reconcileIncoming(dir:string,branch:string,remoteUrl:string,token:string):Promise<void>{
  const current=(await gitOut(['symbolic-ref','--short','HEAD'],dir)).trim();if(current!==branch)throw new Error('Configured branch differs from current branch');
- try{await git(['fetch','--depth=50',remoteUrl,`refs/heads/${branch}:refs/remotes/origin/${branch}`],dir,token);}catch(e){if(/couldn't find remote ref|does not exist|not our ref/i.test(String(e)))return;throw e;}
+ try{await git(['fetch',remoteUrl,`refs/heads/${branch}:refs/remotes/origin/${branch}`],dir,token);}catch(e){if(/couldn't find remote ref|does not exist|not our ref/i.test(String(e)))return;throw e;}
  const incoming=(await gitOut(['rev-parse',`refs/remotes/origin/${branch}`],dir)).trim(),head=await gitOut(['rev-parse','--verify','HEAD'],dir).then(x=>x.trim(),()=> '');
  if(!head){await git(['read-tree',incoming],dir);await git(['update-ref','refs/heads/'+branch,incoming],dir);const tracked=(await gitOut(['ls-tree','-r','--name-only','-z',incoming],dir)).split('\0').filter(Boolean);for(const p of tracked)if(!fs.existsSync(path.join(dir,p)))await git(['--literal-pathspecs','checkout-index','--',p],dir);return;}
  if(head===incoming)return;

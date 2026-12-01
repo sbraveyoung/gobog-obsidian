@@ -9,3 +9,11 @@ test('old successful deployment cannot be reported for a new push',async t=>{
  t.after(()=>delete global.__gobogRequest);global.__gobogRequest=()=>({status:200,text:JSON.stringify({workflow_runs:[run(1,'2026-10-11T12:00:00Z')]})});
  const r=await getLatestDeploy({...opts,createdAfter:'2026-10-12T12:00:00Z'});assert.equal(r,null);
 });
+test('deploy status sends aligned API version and allows small clock skew',async t=>{
+ let seenVersion='';
+ t.after(()=>delete global.__gobogRequest);
+ global.__gobogRequest=({headers})=>{seenVersion=headers['X-GitHub-Api-Version'];return {status:200,text:JSON.stringify({workflow_runs:[run(3,'2026-10-12T11:59:58Z')]})}};
+ const r=await getLatestDeploy({...opts,createdAfter:'2026-10-12T12:00:00Z'});
+ assert.equal(seenVersion,'2026-03-10');
+ assert.equal(r.id,3);
+});

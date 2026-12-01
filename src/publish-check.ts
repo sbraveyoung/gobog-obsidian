@@ -1,4 +1,9 @@
 import { readProperties } from './article-properties';
+const RESERVED_FIRST_SEGMENTS = new Set([
+    'css', 'js', 'image', 'tag', 'archive', 'search', 'snippet',
+    'healthz', 'bing_img', 'atom.xml', 'sitemap.xml', 'robots.txt',
+    '404.html', 'cname', 'resource',
+]);
 export interface CheckIssue {
     path: string;
     field?: string;
@@ -56,14 +61,30 @@ export function checkArticles(notes: Array<{
                     continue;
                 }
                 normalized = decoded.replace(/\/+$/, '') || '/';
+                const firstSeg = normalized.slice(1).split('/')[0]?.toLowerCase() || '';
+                if (normalized === '/' || firstSeg.startsWith('.') || firstSeg.startsWith('_') || RESERVED_FIRST_SEGMENTS.has(firstSeg)) {
+                    add(path, key, 'error', '永久 URL 与站点保留路径冲突');
+                    continue;
+                }
             }
             if (map.has(normalized))
                 add(path, key, 'error', `${key} 与 ${map.get(normalized)} 重复`);
             else
                 map.set(normalized, path);
         }
-        if (m.tags != null && (!Array.isArray(m.tags) || m.tags.some(x => typeof x !== 'string')))
-            add(path, 'tags', 'warning', '标签建议使用字符串列表');
+        if (m.tags != null) {
+            if (!Array.isArray(m.tags) || m.tags.some(x => typeof x !== 'string')) {
+                add(path, 'tags', 'warning', '标签建议使用字符串列表');
+            }
+            else {
+                for (const rawTag of m.tags) {
+                    const t = rawTag.trim();
+                    if (/[\/\\?#\x00-\x1f]/.test(t) || t === '.' || t === '..' || t.includes('..')) {
+                        add(path, 'tags', 'error', '标签包含非法路径字符: ' + rawTag);
+                    }
+                }
+            }
+        }
         if (m.order != null && m.order !== '' && !/^-?\d+$/.test(String(m.order)))
             add(path, 'order', 'error', '章节顺序必须为整数');
         for (const key of ['create_time', 'updated_time'])

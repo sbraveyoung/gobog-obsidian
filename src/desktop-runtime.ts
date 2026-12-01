@@ -8,6 +8,7 @@ import { startPreviewServer } from './preview';
 import { gitPull, gitCommitAndPush, gitStageForReview, gitReviewPatch, gitInitIfMissing, gitStatusSummary, captureIndex, restoreIndex, reconcileIncoming } from './git';
 import { pushToWeChat, resetTokenCache } from './wechat';
 import { ReviewSnapshot } from './review';
+import { slugify, renderCommitMessage } from './text-utils';
 import type GobogObsidianPlugin from './main';
 export class DesktopRuntime {
     constructor(private host: GobogObsidianPlugin) { }
@@ -139,7 +140,8 @@ export class DesktopRuntime {
         const meta = parseSimpleFrontMatter(md);
         const title = meta.title || path.basename(file.path, ".md");
         const author = (this.settings.wechatAuthor || meta.author || this.settings.defaultAuthor || "").trim();
-        const canonicalUrl = meta.url ? `https://${stripProtocol(this.settings.repoUrl)}${meta.url}` : "";
+        const siteOrigin = (this.settings.siteUrl.trim() || "https://sbrave.cn").replace(/\/+$/, "");
+        const canonicalUrl = meta.url ? `${siteOrigin}${meta.url.startsWith("/") ? meta.url : "/" + meta.url}` : "";
         const result = await pushToWeChat({ title, author, markdown: md, canonicalUrl }, {
             appId: this.settings.wechatAppId.trim(),
             appSecret: this.settings.wechatAppSecret.trim(),
@@ -162,7 +164,7 @@ export class DesktopRuntime {
         }
         const previewSource = fs.mkdtempSync(path.join(os.tmpdir(), "gobog-preview-source-"));
         const sourceAbs = path.join(previewSource, "source");
-        fs.cpSync(this.blogFolderAbs(), sourceAbs, { recursive: true, filter: (p) => path.basename(p) !== ".git" });
+        stagePreviewSource(this.blogFolderAbs(), sourceAbs);
         const themeAbs = this.settings.themePath.trim() ||
             path.resolve(path.dirname(bin), "themes", "minimal");
         if (!fs.existsSync(themeAbs)) {
@@ -273,40 +275,49 @@ export class DesktopRuntime {
     }
 }
 export function createDesktopRuntime(plugin: GobogObsidianPlugin) { return new DesktopRuntime(plugin); }
-function slugify(s: string): string {
-    const out = s
-        .toLowerCase()
-        .replace(/[^a-z0-9-_ .]/g, "")
-        .replace(/[\s._]+/g, "-")
-        .replace(/-+/g, "-")
-        .replace(/^-|-$/g, "");
-    if (out)
-        return out;
-    // Hash CJK-only inputs to a stable hex.
-    let h = 0;
-    for (let i = 0; i < s.length; i++)
-        h = ((h << 5) - h + s.charCodeAt(i)) | 0;
-    return Math.abs(h).toString(16);
+
+/**
+ * Stage `srcDir` into `dstDir` for local gobog rendering without copying large binary assets.
+ * Markdown files are copied (never linked) so gobog front-matter normalization never mutates the vault,
+ * while non-Markdown assets use zero-copy hard links with a copy fallback across filesystems.
+ */
+export function stagePreviewSource(srcDir: string, dstDir: string): void {
+    fs.mkdirSync(dstDir, { recursive: true });
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+        if (entry.name === ".git" || entry.name === ".DS_Store") continue;
+        const srcPath = path.join(srcDir, entry.name);
+        const dstPath = path.join(dstDir, entry.name);
+        let isDir = entry.isDirectory();
+        let isFile = entry.isFile();
+        if (entry.isSymbolicLink()) {
+            try {
+                const st = fs.statSync(srcPath);
+                isDir = st.isDirectory();
+                isFile = st.isFile();
+            } catch {
+                continue;
+            }
+        }
+        if (isDir) {
+            stagePreviewSource(srcPath, dstPath);
+        } else if (isFile) {
+            if (/\.md$/i.test(entry.name)) {
+                fs.copyFileSync(srcPath, dstPath);
+            } else {
+                try {
+                    fs.linkSync(srcPath, dstPath);
+                } catch {
+                    fs.copyFileSync(srcPath, dstPath);
+                }
+            }
+        }
+    }
 }
-function renderCommitMessage(tpl: string, summary: {
-    changedCount: number;
-    changedPaths: string[];
-}): string {
-    const iso = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-    return tpl
-        .replace(/\{\{date\}\}/g, iso)
-        .replace(/\{\{count\}\}/g, String(summary.changedCount))
-        .replace(/\{\{paths\}\}/g, summary.changedPaths.slice(0, 4).join(", "));
-}
+
 function parseSimpleFrontMatter(md: string): Record<string, string> {
     const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(md);
     if (!m)
         return {};
     const values = parseYaml(m[1]) || {};
     return Object.fromEntries(Object.entries(values).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]));
-}
-function stripProtocol(url: string): string {
-    // For now we hard-code: anything that looks like a github repo URL maps
-    // to sbrave.cn. Users with a different domain can edit the source.
-    return "sbrave.cn";
 }

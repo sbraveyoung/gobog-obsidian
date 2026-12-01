@@ -17,6 +17,7 @@ import { GitHubSource } from './github-source';
 import { deviceRepoKey } from './mobile-sync';
 import { loadDeviceState, saveDeviceState } from './device-state';
 import { createMobileBackend } from './mobile-sync';
+import { slugify, renderCommitMessage } from './text-utils';
 import type { SyncBackend, SyncConfig } from './sync-types';
 import type { DesktopRuntime } from './desktop-runtime';
 export default class GobogObsidianPlugin extends Plugin {
@@ -340,10 +341,25 @@ export default class GobogObsidianPlugin extends Plugin {
         this.mobileConfig = key;
     } return this.mobile!; }
     syncConfig(): SyncConfig { return { repoUrl: this.settings.repoUrl, branch: this.settings.branch, githubToken: this.settings.githubToken, authorName: this.settings.gitName || this.settings.defaultAuthor || 'obsidian', authorEmail: this.settings.gitEmail || 'obsidian@users.noreply.github.com' }; }
-    async beforePush() { const notes = []; for (const file of this.app.vault.getMarkdownFiles())
-        if (this.isInsideBlogFolder(file.path))
-            notes.push({ path: this.relPathInBlog(file.path), text: await this.app.vault.read(file) }); const errors = checkArticles(notes).filter(i => i.level === 'error'); if (errors.length)
-        throw new Error(errors.map(i => i.path + ': ' + i.message).join('\n')); }
+    async beforePush() {
+        const notes = [];
+        for (const file of this.app.vault.getMarkdownFiles()) {
+            if (this.isInsideBlogFolder(file.path)) {
+                notes.push({ path: this.relPathInBlog(file.path), text: await this.app.vault.read(file) });
+            }
+        }
+        const issues = checkArticles(notes);
+        const errors = issues.filter(i => i.level === 'error');
+        if (errors.length) {
+            throw new Error(errors.map(i => `${i.path}: ${i.message}`).join('\n'));
+        }
+        const warnings = issues.filter(i => i.level === 'warning');
+        if (warnings.length) {
+            const sample = warnings.slice(0, 5).map(i => `${i.path}: ${i.message}`).join('\n');
+            const more = warnings.length > 5 ? `\n……另有 ${warnings.length - 5} 条提醒` : '';
+            new Notice(`gobog 检查提醒（不阻塞提交）：\n${sample}${more}`, 10000);
+        }
+    }
     async runAssetAudit() {
         if (this.auditController)
             throw new Error('图片扫描正在进行');
@@ -436,31 +452,6 @@ function nowStamp(): string {
         " " + pad(d.getHours()) +
         ":" + pad(d.getMinutes()) +
         ":" + pad(d.getSeconds()));
-}
-function slugify(s: string): string {
-    const out = s
-        .toLowerCase()
-        .replace(/[^a-z0-9-_ .]/g, "")
-        .replace(/[\s._]+/g, "-")
-        .replace(/-+/g, "-")
-        .replace(/^-|-$/g, "");
-    if (out)
-        return out;
-    // Hash CJK-only inputs to a stable hex.
-    let h = 0;
-    for (let i = 0; i < s.length; i++)
-        h = ((h << 5) - h + s.charCodeAt(i)) | 0;
-    return Math.abs(h).toString(16);
-}
-function renderCommitMessage(tpl: string, summary: {
-    changedCount: number;
-    changedPaths: string[];
-}): string {
-    const iso = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-    return tpl
-        .replace(/\{\{date\}\}/g, iso)
-        .replace(/\{\{count\}\}/g, String(summary.changedCount))
-        .replace(/\{\{paths\}\}/g, summary.changedPaths.slice(0, 4).join(", "));
 }
 class DiffConfirmModal extends Modal {
     private resolved = false;

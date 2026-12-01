@@ -28,3 +28,26 @@ test('folder policy rejects nonboolean hidden; ordered series metadata stays val
 test('minified production YAML does not bypass alias safety checks',()=>{
  const output=require('esbuild').buildSync({entryPoints:['src/frontmatter.ts'],bundle:true,minify:true,platform:'browser',format:'cjs',write:false}).outputFiles[0].text;const module={exports:{}};require('node:vm').runInNewContext(output,{module,exports:module.exports,crypto:globalThis.crypto});assert.throws(()=>module.exports.patchProperties('---\nclock: &clock old\nupdated_time: *clock\n---\nbody',{updated_time:'new'}));
 });
+const {slugify,renderCommitMessage}=require('../.test-build/text-utils.cjs');
+test('slugify matches Go SlugOrHash and renders commit template',()=>{
+ assert.equal(slugify('Hello_World.md'),'hello-world-md');
+ assert.equal(slugify('  --A__B..C-- '),'a-b-c');
+ assert.equal(slugify('中文'),'5a09ed37');
+ const msg=renderCommitMessage('sync {{count}} file(s): {{paths}} @ {{date}}',{changedCount:2,changedPaths:['post/a.md','post/b.md']});
+ assert.match(msg,/^sync 2 file\(s\): post\/a\.md, post\/b\.md @ \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+});
+test('preflight rejects gobog reserved routes and unsafe tag path characters',()=>{
+ const n=(path,url,tags='[go]')=>({path,text:`---\nid: ${path}\nurl: ${url}\ntags: ${tags}\n---\nbody`});
+ for (const badUrl of ['/','/css/a','/tag/x','/atom.xml','/_pagefind/x']) {
+  const issues=checkArticles([n('post/a.md',badUrl)]);
+  assert.ok(issues.some(x=>x.level==='error'&&x.field==='url'),badUrl);
+ }
+ for (const okUrl of ['/post/abc','/about']) {
+  const issues=checkArticles([n('post/a.md',okUrl)]);
+  assert.equal(issues.filter(x=>x.level==='error').length,0,okUrl);
+ }
+ const badTagIssues=checkArticles([n('post/bad1.md','/post/b1','["go/lang"]'),n('post/bad2.md','/post/b2','[".."]')]);
+ assert.equal(badTagIssues.filter(x=>x.level==='error'&&x.field==='tags').length,2);
+ const okTagIssues=checkArticles([n('post/ok.md','/post/ok1','["go","C++"]')]);
+ assert.equal(okTagIssues.filter(x=>x.level==='error').length,0);
+});

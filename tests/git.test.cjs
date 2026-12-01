@@ -49,3 +49,13 @@ test('failed reconciliation restores index after earlier matching paths were sta
  const {dir,remote,root}=setup(t);fs.writeFileSync(path.join(dir,'z.md'),'base');git(dir,'add','.');git(dir,'commit','-m','z base');git(dir,'push','origin','master');const phone=path.join(root,'phone');git(root,'clone',remote,phone);git(phone,'config','user.name','test');git(phone,'config','user.email','test@example.com');fs.writeFileSync(path.join(phone,'note.md'),'incoming');fs.writeFileSync(path.join(phone,'z.md'),'incoming z');git(phone,'add','.');git(phone,'commit','-m','phone');git(phone,'push','origin','master');
  fs.writeFileSync(path.join(dir,'note.md'),'incoming');fs.writeFileSync(path.join(dir,'z.md'),'own staged');git(dir,'add','z.md');const before=git(dir,'write-tree');await assert.rejects(()=>require('../.test-build/git.cjs').reconcileIncoming(dir,'master',remote,''));assert.equal(git(dir,'write-tree'),before);assert.equal(fs.readFileSync(path.join(dir,'z.md'),'utf8'),'own staged');
 });
+test('reconcileIncoming ignores missing remote branch even under zh_CN locale',async t=>{
+ const prevLang=process.env.LANG,prevAll=process.env.LC_ALL;
+ t.after(()=>{if(prevLang===undefined)delete process.env.LANG;else process.env.LANG=prevLang;if(prevAll===undefined)delete process.env.LC_ALL;else process.env.LC_ALL=prevAll;});
+ process.env.LANG='zh_CN.UTF-8';process.env.LC_ALL='zh_CN.UTF-8';
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'gobog-git-empty-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const remote=path.join(root,'remote.git');fs.mkdirSync(remote);git(remote,'init','--bare','-b','master');
+ const dir=path.join(root,'source');fs.mkdirSync(dir);git(dir,'init','-b','master');
+ const {reconcileIncoming}=require('../.test-build/git.cjs');
+ await reconcileIncoming(dir,'master',remote,'');
+});

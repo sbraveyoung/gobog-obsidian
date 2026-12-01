@@ -32,3 +32,36 @@ test('verified unchanged binary attachments are cached after first review',async
  const f=gitApiFixture(t,{'post/a.md':base,'resource/image/a.png':'image'}),v=vaultFixture({'blog/post/a.md':base,'blog/resource/image/a.png':'image'}),backend=createMobileBackend(v.app,f.config,'blog');let imageReads=0;const read=v.app.vault.readBinary;v.app.vault.readBinary=async file=>{if(file.extension==='png')imageReads++;return read(file)};
  await backend.prepare();const first=imageReads;await backend.prepare();assert.equal(imageReads,first);
 });
+test('remote deletion during mobile pull moves unchanged local file to trash without re-upload loop',async t=>{
+ const f=gitApiFixture(t,{'post/a.md':base}),v=vaultFixture({'blog/post/a.md':base+'local'}),backend=createMobileBackend(v.app,f.config,'blog');
+ await backend.publish(await backend.prepare(),'first');
+ assert.ok(v.data.has('blog/post/a.md'));
+ f.git(['reset','--hard','HEAD']);f.git(['rm','-q','post/a.md']);f.git(['commit','-qm','delete remotely']);
+ const beforePull=await backend.prepare();assert.equal(beforePull.changes.length,0);
+ await backend.pull();
+ assert.equal(v.data.has('blog/post/a.md'),false);assert.ok(v.data.has('.trash/blog/post/a.md'));
+ const afterPull=await backend.prepare();assert.equal(afterPull.changes.length,0);assert.equal(afterPull.warnings.length,0);
+});
+test('remote deletion conflicts when local note was modified and preserves local content',async t=>{
+ const f=gitApiFixture(t,{'post/a.md':base}),v=vaultFixture({'blog/post/a.md':base+'local'}),backend=createMobileBackend(v.app,f.config,'blog');
+ await backend.publish(await backend.prepare(),'first');
+ v.write('blog/post/a.md',base+'edited locally');
+ f.git(['reset','--hard','HEAD']);f.git(['rm','-q','post/a.md']);f.git(['commit','-qm','delete remotely']);
+ await assert.rejects(()=>backend.pull(),/冲突/);
+ assert.equal(v.text('blog/post/a.md'),base+'edited locally');
+});
+test('saveDeviceState evicts disposable cache key on QuotaExceededError',()=>{
+ const {saveDeviceState,loadDeviceState,saveDeviceCache,loadDeviceCache}=require('../.test-build/device-state.cjs');
+ const store=new Map();const repo='repo-quota-test';const cacheKey='gobog-device-cache-v1:'+repo;
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+  getItem:k=>store.get(k)||null,
+  setItem:(k,val)=>{if(k.startsWith('gobog-device-state-v1:')&&store.has(cacheKey))throw Object.assign(new Error('quota'),{name:'QuotaExceededError'});store.set(k,val)},
+  removeItem:k=>store.delete(k)
+ }});
+ saveDeviceCache(repo,{'blog/resource/a.png':{mtime:1,size:5,sha:'abc'}});
+ assert.ok(store.has(cacheKey));
+ saveDeviceState(repo,{baseline:{repoKey:repo,head:'h1',files:{'post/a.md':'s1'}},deletes:[]});
+ assert.equal(store.has(cacheKey),false);
+ assert.deepEqual(loadDeviceCache(repo),{});
+ assert.equal(loadDeviceState(repo).baseline.head,'h1');
+});
