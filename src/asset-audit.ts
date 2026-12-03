@@ -59,11 +59,14 @@ export function resolveReference(app: App, source: string, link: string, files: 
     }
     ;
     const candidates = new Set<string>();
-    const paths = new Set(files.map(f => f.path));
+    const pathsLower = new Map<string, string>();
+    for (const f of files)
+        pathsLower.set(f.path.toLowerCase(), f.path);
     const tryPath = (p: string) => { try {
         const normalized = normalizeSourcePath(p);
-        if (paths.has(normalized))
-            candidates.add(normalized);
+        const match = pathsLower.get(normalized.toLowerCase());
+        if (match)
+            candidates.add(match);
     }
     catch { /* beyond root cannot match */ } };
     const cached = app.metadataCache.getFirstLinkpathDest(raw, source);
@@ -74,9 +77,10 @@ export function resolveReference(app: App, source: string, link: string, files: 
     if (!raw.startsWith('/'))
         tryPath(source.slice(0, source.lastIndexOf('/') + 1) + raw);
     const name = raw.split('/').pop() || '';
+    const lowerName = name.toLowerCase();
     if (!candidates.size || !raw.includes('/'))
         for (const f of files)
-            if (f.path.split('/').pop() === name)
+            if ((f.path.split('/').pop() || '').toLowerCase() === lowerName)
                 candidates.add(f.path);
     return { paths: [...candidates], ambiguous: candidates.size > 1 };
 }

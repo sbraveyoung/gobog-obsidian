@@ -34,6 +34,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { marked } from "marked";
+import { markdownCodeRanges } from "./asset-references";
 
 export interface WeChatOpts {
   appId: string;
@@ -44,6 +45,8 @@ export interface WeChatOpts {
   defaultThumbMediaId: string;
   /** Vault-side base path used to resolve relative image references. */
   vaultBase: string;
+  /** Optional vault root path limiting filesystem access for image refs. Defaults to vaultBase. */
+  allowedRoot?: string;
   /** Optional callback that takes a title and returns a description /
    *  digest (≤ 120 chars). If omitted, we pick the first paragraph. */
   digestExtractor?: (markdown: string) => string;
@@ -71,15 +74,25 @@ interface TokenCacheEntry {
   expiresAt: number; // epoch ms
 }
 
-let tokenCache: TokenCacheEntry | null = null;
+const tokenCache = new Map<string, TokenCacheEntry>();
 // Refresh 5 min before declared expiry so we never present a stale token
 // to a subsequent request.
 const TOKEN_SAFETY_MARGIN_MS = 5 * 60 * 1000;
+const WECHAT_FETCH_TIMEOUT_MS = 15000;
+
+async function fetchJsonChecked(url: string, init: RequestInit): Promise<any> {
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(WECHAT_FETCH_TIMEOUT_MS) });
+  if (!res.ok) {
+    throw new Error(`wechat HTTP ${res.status} (${res.statusText})`);
+  }
+  return await res.json();
+}
 
 async function getAccessToken(appId: string, appSecret: string): Promise<string> {
   const now = Date.now();
-  if (tokenCache && tokenCache.expiresAt - TOKEN_SAFETY_MARGIN_MS > now) {
-    return tokenCache.token;
+  const cached = tokenCache.get(appId);
+  if (cached && cached.expiresAt - TOKEN_SAFETY_MARGIN_MS > now) {
+    return cached.token;
   }
   const body = {
     grant_type: "client_credential",
@@ -87,28 +100,40 @@ async function getAccessToken(appId: string, appSecret: string): Promise<string>
     secret: appSecret,
     force_refresh: false,
   };
-  const res = await fetch(`${WECHAT_BASE}/cgi-bin/stable_token`, {
+  const j = await fetchJsonChecked(`${WECHAT_BASE}/cgi-bin/stable_token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const j: any = await res.json();
   if (j.errcode) {
     throw new Error(`wechat token error ${j.errcode}: ${j.errmsg}`);
   }
-  tokenCache = {
+  const entry = {
     token: j.access_token as string,
     expiresAt: now + Number(j.expires_in || 7200) * 1000,
   };
-  return tokenCache.token;
+  tokenCache.set(appId, entry);
+  return entry.token;
 }
 
-/**
- * Upload a local file as a permanent image asset. Returns the public
- * CDN URL (used inside the article HTML) plus the media_id (used when
- * the image becomes the thumb of the draft).
- */
-async function uploadImage(
+/** Upload an article body image (unlimited quota; returns CDN URL only). */
+async function uploadBodyImage(token: string, filePath: string): Promise<{ mediaId?: string; url: string }> {
+  const buf = fs.readFileSync(filePath);
+  const filename = path.basename(filePath);
+  const form = new FormData();
+  form.append("media", new Blob([buf], { type: guessMime(filename) }), filename);
+  const j = await fetchJsonChecked(
+    `${WECHAT_BASE}/cgi-bin/media/uploadimg?access_token=${encodeURIComponent(token)}`,
+    { method: "POST", body: form as any },
+  );
+  if (j.errcode) {
+    throw new Error(`wechat uploadimg error ${j.errcode}: ${j.errmsg} (${filename})`);
+  }
+  return { url: j.url as string };
+}
+
+/** Upload permanent image asset only when needed as draft cover thumb_media_id. */
+async function uploadPermanentThumb(
   token: string,
   filePath: string,
 ): Promise<{ mediaId: string; url: string }> {
@@ -118,11 +143,10 @@ async function uploadImage(
   const form = new FormData();
   const blob = new Blob([buf], { type: mime });
   form.append("media", blob, filename);
-  const res = await fetch(
+  const j = await fetchJsonChecked(
     `${WECHAT_BASE}/cgi-bin/material/add_material?access_token=${encodeURIComponent(token)}&type=image`,
     { method: "POST", body: form as any },
   );
-  const j: any = await res.json();
   if (j.errcode) {
     throw new Error(`wechat upload error ${j.errcode}: ${j.errmsg} (${filename})`);
   }
@@ -153,29 +177,49 @@ function guessMime(filename: string): string {
  *
  * Absolute URLs are left alone — WeChat happily renders any http(s) src.
  */
+function inCodeRange(idx: number, ranges: Array<[number, number]>): boolean {
+  return ranges.some(([start, end]) => idx >= start && idx < end);
+}
+
 async function rewriteImages(
   token: string,
   md: string,
   vaultBase: string,
-): Promise<{ md: string; uploaded: { mediaId: string; url: string }[] }> {
-  const uploaded: { mediaId: string; url: string }[] = [];
+  allowedRoot: string,
+  needCoverThumb: boolean,
+): Promise<{ md: string; coverMediaId?: string }> {
+  let coverMediaId: string | undefined;
   // Cache so an image referenced twice only uploads once.
-  const cache = new Map<string, { mediaId: string; url: string }>();
+  const cache = new Map<string, { mediaId?: string; url: string }>();
+  const uploadForArticle = async (abs: string) => {
+    const hit = cache.get(abs);
+    if (hit) return hit;
+    const up = needCoverThumb && !coverMediaId
+      ? await uploadPermanentThumb(token, abs)
+      : await uploadBodyImage(token, abs);
+    if (up.mediaId && !coverMediaId) coverMediaId = up.mediaId;
+    cache.set(abs, up);
+    return up;
+  };
 
-  // 1. Obsidian-style embeds: ![[name.png]] or ![[name.png|alt]].
+  // 1. Obsidian-style embeds: ![[name.png]] or ![[name.png|alt]] outside code spans/fences.
   const obsidianRe = /!\[\[([^\]\n|]+)(?:\|([^\]\n]+))?\]\]/g;
+  const code1 = markdownCodeRanges(md);
   let out = "";
   let lastIdx = 0;
   for (const m of md.matchAll(obsidianRe)) {
     out += md.slice(lastIdx, m.index);
+    if (inCodeRange(m.index!, code1)) {
+      out += m[0];
+      lastIdx = m.index! + m[0].length;
+      continue;
+    }
     const target = m[1].trim();
     const alt = (m[2] || target).trim();
     if (isImage(target)) {
-      const abs = resolveImage(vaultBase, target);
+      const abs = resolveImage(vaultBase, allowedRoot, target);
       if (abs && fs.existsSync(abs)) {
-        const up = cache.get(abs) || (await uploadImage(token, abs));
-        cache.set(abs, up);
-        if (!uploaded.some((u) => u.url === up.url)) uploaded.push(up);
+        const up = await uploadForArticle(abs);
         out += `![${alt}](${up.url})`;
       } else {
         out += `*(missing image: ${target})*`;
@@ -187,22 +231,21 @@ async function rewriteImages(
   }
   out += md.slice(lastIdx);
 
-  // 2. Standard markdown images. Skip absolute URLs.
+  // 2. Standard markdown images outside code. Skip absolute URLs.
   const stdRe = /!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+  const code2 = markdownCodeRanges(out);
   let out2 = "";
   lastIdx = 0;
   for (const m of out.matchAll(stdRe)) {
     out2 += out.slice(lastIdx, m.index);
-    const alt = m[1];
-    const src = m[2];
-    if (/^https?:\/\//i.test(src)) {
+    if (inCodeRange(m.index!, code2) || /^https?:\/\//i.test(m[2])) {
       out2 += m[0];
     } else {
-      const abs = resolveImage(vaultBase, src);
+      const alt = m[1];
+      const src = m[2];
+      const abs = resolveImage(vaultBase, allowedRoot, src);
       if (abs && fs.existsSync(abs)) {
-        const up = cache.get(abs) || (await uploadImage(token, abs));
-        cache.set(abs, up);
-        if (!uploaded.some((u) => u.url === up.url)) uploaded.push(up);
+        const up = await uploadForArticle(abs);
         out2 += `![${alt}](${up.url})`;
       } else {
         out2 += `*(missing image: ${src})*`;
@@ -212,25 +255,37 @@ async function rewriteImages(
   }
   out2 += out.slice(lastIdx);
 
-  return { md: out2, uploaded };
+  return { md: out2, coverMediaId };
 }
 
 function isImage(s: string): boolean {
   return /\.(png|jpe?g|gif|webp|bmp)$/i.test(s);
 }
 
-function resolveImage(vaultBase: string, ref: string): string | null {
-  // Strip leading ./
-  let r = ref.replace(/^\.\//, "");
-  // Absolute on disk? rare in vault, but allow it.
-  if (path.isAbsolute(r)) return r;
-  // Try direct join first.
-  const direct = path.resolve(vaultBase, r);
-  if (fs.existsSync(direct)) return direct;
-  // Fall back to basename search under common attachment paths.
+function withinRealRoot(realRoot: string, candidate: string): string | null {
+  try {
+    const real = fs.realpathSync(candidate);
+    if (real === realRoot || real.startsWith(realRoot + path.sep)) return real;
+  } catch { /* non-existent or unreadable */ }
+  return null;
+}
+
+function resolveImage(vaultBase: string, allowedRoot: string, ref: string): string | null {
+  let rootReal: string;
+  try {
+    rootReal = fs.realpathSync(allowedRoot);
+  } catch {
+    return null;
+  }
+  const r = ref.replace(/^\.\//, "");
+  if (path.isAbsolute(r)) {
+    return withinRealRoot(rootReal, r);
+  }
+  const direct = withinRealRoot(rootReal, path.resolve(vaultBase, r));
+  if (direct) return direct;
   for (const sub of ["resource/image", "image", "attachments"]) {
-    const cand = path.resolve(vaultBase, sub, path.basename(r));
-    if (fs.existsSync(cand)) return cand;
+    const cand = withinRealRoot(rootReal, path.resolve(vaultBase, sub, path.basename(r)));
+    if (cand) return cand;
   }
   return null;
 }
@@ -272,7 +327,10 @@ function inlineStyles(html: string): string {
     .replace(/<p\b/g,  '<p style="margin:14px 0;line-height:1.8;color:#333;font-size:16px"')
     .replace(/<li\b/g, '<li style="margin:6px 0;line-height:1.8;color:#333"')
     .replace(/<blockquote\b/g, '<blockquote style="border-left:3px solid #1a73e8;background:#f4f8fc;padding:8px 14px;margin:14px 0;color:#555"')
-    .replace(/<pre\b/g, '<pre style="background:#f5f5f5;padding:12px;border-radius:4px;overflow-x:auto;font-size:13px;line-height:1.6"')
+    .replace(/<pre\b([\s\S]*?)<\/pre>/g, (_m, inner) => {
+      const styledInner = inner.replace(/<code\b(?![^>]*style)/g, '<code style="background:transparent;padding:0;border-radius:0;font-size:inherit"');
+      return `<pre style="background:#f5f5f5;padding:12px;border-radius:4px;overflow-x:auto;font-size:13px;line-height:1.6"${styledInner}</pre>`;
+    })
     .replace(/<code\b(?![^>]*style)/g, '<code style="background:#f0f0f0;padding:1px 6px;border-radius:3px;font-size:13px"')
     .replace(/<table\b/g, '<table style="border-collapse:collapse;margin:14px auto"')
     .replace(/<th\b/g, '<th style="border:1px solid #ddd;padding:6px 10px;background:#fafafa"')
@@ -296,17 +354,21 @@ export async function pushToWeChat(
   // Strip front matter; the title we already have from caller.
   const bodyMd = stripFrontMatter(input.markdown);
 
-  // Rewrite images and capture the uploaded list.
-  const { md: rewrittenMd, uploaded } = await rewriteImages(token, bodyMd, opts.vaultBase);
+  // Rewrite images and upload permanent cover thumb only when no default is configured.
+  const allowedRoot = opts.allowedRoot || opts.vaultBase;
+  const { md: rewrittenMd, coverMediaId } = await rewriteImages(
+    token,
+    bodyMd,
+    opts.vaultBase,
+    allowedRoot,
+    !opts.defaultThumbMediaId,
+  );
 
   // Render markdown → HTML, then inline styles.
   const html = inlineStyles(await marked.parse(rewrittenMd, { async: true }));
 
   // Pick a cover thumb. Order: configured default → first uploaded image.
-  let thumbMediaId = opts.defaultThumbMediaId;
-  if (!thumbMediaId && uploaded.length > 0) {
-    thumbMediaId = uploaded[0].mediaId;
-  }
+  const thumbMediaId = opts.defaultThumbMediaId || coverMediaId;
   if (!thumbMediaId) {
     throw new Error(
       "WeChat draft needs a cover image. Either set a default thumb_media_id " +
@@ -331,7 +393,7 @@ export async function pushToWeChat(
       },
     ],
   };
-  const res = await fetch(
+  const j = await fetchJsonChecked(
     `${WECHAT_BASE}/cgi-bin/draft/add?access_token=${encodeURIComponent(token)}`,
     {
       method: "POST",
@@ -339,7 +401,6 @@ export async function pushToWeChat(
       body: JSON.stringify(draftBody),
     },
   );
-  const j: any = await res.json();
   if (j.errcode) {
     throw new Error(`wechat draft error ${j.errcode}: ${j.errmsg}`);
   }
@@ -348,5 +409,5 @@ export async function pushToWeChat(
 
 /** Reset the in-memory token cache. Useful when AppID/Secret changes. */
 export function resetTokenCache(): void {
-  tokenCache = null;
+  tokenCache.clear();
 }

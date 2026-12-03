@@ -5,6 +5,8 @@ import * as os from 'os';
 import * as http from 'http';
 import { spawn } from 'child_process';
 import { startPreviewServer } from './preview';
+import { planAttachments } from './attachment-plan';
+import { gitBlobSha } from './content-hash';
 import { gitPull, gitCommitAndPush, gitStageForReview, gitReviewPatch, gitInitIfMissing, gitStatusSummary, captureIndex, restoreIndex, reconcileIncoming } from './git';
 import { pushToWeChat, resetTokenCache } from './wechat';
 import { ReviewSnapshot } from './review';
@@ -59,11 +61,14 @@ export class DesktopRuntime {
             this.setStatus("gobog: staging…");
             await gitInitIfMissing(dir, this.settings.repoUrl, this.settings.branch, this.settings.githubToken);
             await reconcileIncoming(dir, this.settings.branch, this.settings.repoUrl, this.settings.githubToken);
-            const summary = await gitStatusSummary(dir);
+            let summary = await gitStatusSummary(dir);
             if (summary.changedCount === 0 && summary.unpushedCommits === 0) {
                 new Notice("gobog: nothing to push");
                 this.setStatus("gobog: idle");
                 return;
+            }
+            if (await this.importDirtyNoteAttachments(dir, summary.changedPaths)) {
+                summary = await gitStatusSummary(dir);
             }
             const authorName = this.settings.gitName.trim() || this.settings.defaultAuthor || "obsidian";
             const authorEmail = this.settings.gitEmail.trim() || "obsidian@users.noreply.github.com";
@@ -112,6 +117,49 @@ export class DesktopRuntime {
         finally {
             this.syncBusy = false;
         }
+    }
+    private async importDirtyNoteAttachments(dir: string, changedPaths: string[]): Promise<boolean> {
+        const blogRel = this.settings.blogFolder.trim().replace(/\/+$/, "");
+        const dirtyNotes: Array<{ path: string; text: string }> = [];
+        const seen = new Set<string>();
+        for (const entry of changedPaths) {
+            let rel = (entry.includes(" -> ") ? entry.split(" -> ").pop()! : entry).trim();
+            if (rel.startsWith('"') && rel.endsWith('"'))
+                rel = rel.slice(1, -1);
+            if (!/\.md$/i.test(rel) || seen.has(rel))
+                continue;
+            seen.add(rel);
+            const vaultPath = blogRel ? `${blogRel}/${rel}` : rel;
+            const file = this.app.vault.getAbstractFileByPath(vaultPath);
+            if (file instanceof TFile)
+                dirtyNotes.push({ path: vaultPath, text: await this.app.vault.read(file) });
+        }
+        if (!dirtyNotes.length)
+            return false;
+        const plan = await planAttachments(this.app, this.settings.blogFolder, dirtyNotes);
+        if (!plan.imported.length && !Object.keys(plan.replacements).length)
+            return false;
+        for (const img of plan.imported) {
+            const dst = path.join(dir, img.path);
+            if (fs.existsSync(dst)) {
+                if (await gitBlobSha(new Uint8Array(fs.readFileSync(dst))) !== img.sha)
+                    throw new Error(`${img.path}: 资源名称已被不同内容占用`);
+                continue;
+            }
+            fs.mkdirSync(path.dirname(dst), { recursive: true });
+            fs.writeFileSync(dst, img.bytes);
+        }
+        for (const [notePath, rep] of Object.entries(plan.replacements)) {
+            const file = this.app.vault.getAbstractFileByPath(notePath);
+            if (!(file instanceof TFile))
+                throw new Error(`${notePath}: 笔记已消失`);
+            await this.app.vault.process(file, (cur) => {
+                if (cur !== rep.before)
+                    throw new Error(`${notePath}: 笔记已改变，未改写外部附件链接`);
+                return rep.after;
+            });
+        }
+        return true;
     }
     async runStatus() {
         this.requireRepoConfigured();
@@ -162,28 +210,30 @@ export class DesktopRuntime {
         if (!fs.existsSync(bin)) {
             throw new Error(`gobog binary not found at ${bin}`);
         }
-        const previewSource = fs.mkdtempSync(path.join(os.tmpdir(), "gobog-preview-source-"));
-        const sourceAbs = path.join(previewSource, "source");
-        stagePreviewSource(this.blogFolderAbs(), sourceAbs);
         const themeAbs = this.settings.themePath.trim() ||
             path.resolve(path.dirname(bin), "themes", "minimal");
         if (!fs.existsSync(themeAbs)) {
             throw new Error(`theme directory not found at ${themeAbs}. ` +
                 "Set Settings → Gobog Sync → Theme path to an existing theme dir.");
         }
-        const previewDir = this.previewOutputDir();
-        this.previewServer?.close();
-        this.previewServer = null;
-        fs.rmSync(previewDir, { recursive: true, force: true });
-        fs.mkdirSync(previewDir, { recursive: true });
-        const cfgPath = this.writePreviewConfig(sourceAbs, themeAbs);
+        const previewSource = fs.mkdtempSync(path.join(os.tmpdir(), "gobog-preview-source-"));
+        let cfgPath = "";
         this.setStatus("gobog: rendering preview…");
+        const previewDir = this.previewOutputDir();
         try {
+            const sourceAbs = path.join(previewSource, "source");
+            stagePreviewSource(this.blogFolderAbs(), sourceAbs);
+            this.previewServer?.close();
+            this.previewServer = null;
+            fs.rmSync(previewDir, { recursive: true, force: true });
+            fs.mkdirSync(previewDir, { recursive: true });
+            cfgPath = this.writePreviewConfig(sourceAbs, themeAbs);
             await this.spawnGobog(bin, cfgPath, previewDir);
         }
         finally {
             try {
-                fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+                if (cfgPath)
+                    fs.rmSync(path.dirname(cfgPath), { recursive: true, force: true });
                 fs.rmSync(previewSource, { recursive: true, force: true });
             }
             catch (_) { /* best-effort */ }

@@ -368,8 +368,14 @@ export default class GobogObsidianPlugin extends Plugin {
         let audit: AssetAudit;
         try {
             const domains: string[] = [];
-            if (this.settings.siteUrl)
-                domains.push(new URL(this.settings.siteUrl).hostname.toLowerCase());
+            const siteRaw = this.settings.siteUrl.trim();
+            if (siteRaw) {
+                try {
+                    const normalized = /^https?:\/\//i.test(siteRaw) ? siteRaw : "https://" + siteRaw;
+                    domains.push(new URL(normalized).hostname.toLowerCase());
+                }
+                catch { /* ignore invalid custom siteUrl during asset audit */ }
+            }
             const owner = this.settings.deployStatusRepo.split('/')[0];
             if (owner)
                 domains.push(owner + '.github.io');

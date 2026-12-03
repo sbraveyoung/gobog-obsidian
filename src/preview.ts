@@ -15,7 +15,7 @@ export async function startPreviewServer(root: string): Promise<{server: http.Se
       if (fs.statSync(target).isDirectory()) target = path.join(target, "index.html");
       const real = fs.realpathSync(target);
       if (!real.startsWith(base + path.sep)) { res.writeHead(403); res.end(); return; }
-      res.writeHead(200, {"Content-Type": types[path.extname(real)] || "application/octet-stream", "Cache-Control":"no-store"});
+      res.writeHead(200, {"Content-Type": types[path.extname(real).toLowerCase()] || "application/octet-stream", "Cache-Control":"no-store"});
       if (req.method === "HEAD") res.end(); else res.end(fs.readFileSync(real));
     } catch { res.writeHead(404); res.end("Not found"); }
   });

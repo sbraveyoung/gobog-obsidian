@@ -85,7 +85,7 @@ export function mountReviewView(root: HTMLElement, review: ReviewSnapshot, messa
     const b=element(list,"button","gobog-review-file");b.type="button";buttons.set(f,b);
     const top=element(b,"span","gobog-review-file-top");element(top,"span",`gobog-review-status status-${f.status}`,statusNames[f.status]||f.status);element(top,"span","gobog-review-count",f.binary?"附件":`+${f.additions} −${f.deletions}`);
     element(b,"span","gobog-review-file-title",f.title);element(b,"span","gobog-review-file-path",f.path);
-    if(f.notices.length)element(b,"span","gobog-review-file-notice",f.kind==="folder"?"目录开关变化":f.metadataError?"属性需要检查":"发表状态需关注");
+    if(f.notices.length){const pubNotice=f.notices.some(n=>/^(?:删除文章|准备发表|新增未发表文章|单篇隐藏|改为私有|转为未发表|发表开关已修改)/.test(n));element(b,"span","gobog-review-file-notice",f.kind==="folder"?"目录开关变化":f.metadataError?"属性需要检查":pubNotice?"发表状态需关注":"同步提醒");}
     b.addEventListener("click",()=>select(f));
   }
   const noMatch=element(list,"p","gobog-review-empty","没有匹配的文件。");noMatch.hidden=true;

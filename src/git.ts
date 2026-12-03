@@ -156,7 +156,7 @@ export async function gitResetStaged(dir: string): Promise<void> {
 /** `git status --porcelain` reduced to a count + sample paths. */
 export async function gitStatusSummary(dir: string): Promise<StatusSummary> {
   if (!isGitRepo(dir)) return { changedCount: 0, changedPaths: [], unpushedCommits: 0 };
-  const out = await gitOut(["status", "--porcelain"], dir);
+  const out = await gitOut(["-c", "core.quotePath=false", "status", "--porcelain"], dir);
   const paths: string[] = [];
   for (const line of out.split("\n")) {
     const trimmed = line.trim();
